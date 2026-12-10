@@ -1,0 +1,51 @@
+---
+// Sentry browser error tracking (errors only) — see PR "Add Sentry browser
+// error tracking (errors only)".
+//
+// Loaded from Sentry's CDN as a PINNED version of the errors-only bundle
+// (bundle.min.js: no tracing, no Session Replay) with a Subresource
+// Integrity hash. We deliberately do NOT use the Sentry Loader script,
+// because the Loader can enable Replay/tracing remotely from the Sentry UI.
+//
+// Upgrading: bump SENTRY_VERSION and the integrity hash together. The
+// hash for every release is published in
+// https://github.com/getsentry/sentry-release-registry
+//   (packages/npm/@sentry/browser/<version>.json -> bundle.min.js -> sha384-base64)
+// or compute it: openssl dgst -sha384 -binary bundle.min.js | openssl base64 -A
+//
+// The DSN is a public, write-only ingest key and is safe to ship in HTML.
+const SENTRY_VERSION = "11.26.0";
+const SENTRY_INTEGRITY =
+  "sha384-xP7E+CC9vO2C+pmwj+qQ35C7tKHY/1JSz/ykfjAR92rsbwhOT+c6Xk8N+aK4N/jm";
+const SENTRY_DSN =
+  "https://753e826ac9f941f64457c967e59edc53@o4511315773227008.ingest.de.sentry.io/4512579338109008";
+---
+
+<script
+  is:inline
+  src={`https://browser.sentry-cdn.com/${SENTRY_VERSION}/bundle.min.js`}
+  integrity={SENTRY_INTEGRITY}
+  crossorigin="anonymous"></script>
+<script is:inline define:vars={{ SENTRY_DSN }}>
+  // If the CDN script is blocked (ad blocker, offline) window.Sentry is
+  // undefined — the site must keep working, so skip silently.
+  if (window.Sentry) {
+    var isProd =
+      location.hostname === "azmfit.co" || location.hostname === "www.azmfit.co";
+    Sentry.init({
+      dsn: SENTRY_DSN,
+      environment: isProd ? "production" : "development",
+      sendDefaultPii: false,
+      // Errors only: no tracesSampleRate / tracing, no replay integration.
+      // Only report errors whose stack frames come from our own origin.
+      allowUrls: [location.origin],
+    });
+
+    // Verification hook — INERT on azmfit.co / www.azmfit.co.
+    // Elsewhere (localhost, previews), visiting any page with
+    // ?sentry_test=1 throws one uncaught error that Sentry should capture.
+    if (!isProd && new URLSearchParams(location.search).get("sentry_test") === "1") {
+      throw new Error("AzmFit Sentry test (landing) " + new Date().toISOString());
+    }
+  }
+</script>

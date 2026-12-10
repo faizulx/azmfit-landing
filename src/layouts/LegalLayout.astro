@@ -6,6 +6,7 @@
 // (lang/dir/meta/fonts) as BaseLayout.
 
 import "../styles/global.css";
+import Sentry from "../components/Sentry.astro";
 
 interface Props {
   title: string;
@@ -26,6 +27,7 @@ const homeLabel = lang === "en" ? "Back to home" : "العودة للرئيسي�
 <html lang={lang} dir={dir}>
   <head>
     <meta charset="UTF-8" />
+    <Sentry />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#211f1c" />
