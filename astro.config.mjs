@@ -26,6 +26,15 @@ export default defineConfig({
       prefixDefaultLocale: true,
     },
   },
+  vite: {
+    define: {
+      // Short commit SHA stamped on every analytics event as `app_version`
+      // (GitHub Actions sets GITHUB_SHA; local builds report "dev").
+      __APP_VERSION__: JSON.stringify(
+        process.env.GITHUB_SHA ? process.env.GITHUB_SHA.slice(0, 7) : "dev",
+      ),
+    },
+  },
   build: {
     // Cleaner URLs — produces /en/index.html instead of /en.html.
     format: "directory",
