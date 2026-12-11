@@ -25,6 +25,12 @@ npm run build    # → dist/
 npm run preview  # serve the production build
 ```
 
+## Error tracking (Sentry, errors only)
+
+`src/components/Sentry.astro` (included from `BaseLayout` and `LegalLayout`) loads a **pinned** Sentry browser CDN bundle with an SRI hash and initialises it with errors only: no tracing, no Session Replay, `sendDefaultPii: false`. The Sentry Loader script is intentionally not used (it can enable Replay remotely). Environment is `production` on `azmfit.co`/`www.azmfit.co`, `development` everywhere else.
+
+Verify locally: `npm run build && npx astro preview` and open `http://localhost:4321/en/?sentry_test=1` — this throws one test error that reaches Sentry project `azmfit-landing` (environment `development`). The hook is inert on azmfit.co. To upgrade the SDK, bump the version **and** the SRI hash together (see comments in the component).
+
 ## Brand tokens
 
 `src/styles/global.css` mirrors `lib/theme/themes.ts` from the AzmFit app — same hex values, same light/dark behavior. Edit them in lockstep when the app's palette changes.
