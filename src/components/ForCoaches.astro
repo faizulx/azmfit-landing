@@ -1,4 +1,5 @@
 ---
+import { COACH_APP_URL } from "../analytics/config";
 // ForCoaches — the SaaS pitch. Four capabilities that mirror what the
 // live Coach Studio (app.azmfit.co) actually does: build & assign
 // programs, review each client's logged week, a shared exercise
@@ -10,7 +11,6 @@ interface Props {
 
 const { lang } = Astro.props;
 
-const COACH_APP_URL = "https://app.azmfit.co";
 
 const copy = {
   en: {
@@ -82,6 +82,8 @@ const copy = {
       <a
         class="cta"
         href={COACH_APP_URL}
+        data-cta="coaches_open_studio"
+        data-cta-destination="coach_app"
         target="_blank"
         rel="noopener noreferrer"
       >

@@ -31,6 +31,18 @@ npm run preview  # serve the production build
 
 Verify locally: `npm run build && npx astro preview` and open `http://localhost:4321/en/?sentry_test=1` — this throws one test error that reaches Sentry project `azmfit-landing` (environment `development`). The hook is inert on azmfit.co. To upgrade the SDK, bump the version **and** the SRI hash together (see comments in the component).
 
+## Analytics (PostHog, cookieless)
+
+`src/components/Analytics.astro` (included from `BaseLayout` and `LegalLayout`) starts `src/analytics/client.ts`, which bundles `posthog-js` at an **exact pinned version** (no remote loader). Events follow `deliverables/q1-growth/event-taxonomy.md`: E1 `$pageview` (once per page load) and E3 `cta_clicked` (any element with `data-cta` + `data-cta-destination`).
+
+Privacy posture, all set in `client.ts`: `persistence: 'memory'` (no cookie, no localStorage), `person_profiles: 'identified_only'` (landing never identifies), no autocapture, no session replay, no surveys/heatmaps/dead clicks, `respect_dnt`, no remote script loading. Every outgoing event passes the allow-list in `src/analytics/sanitize.ts` (query strings, `gclid`/`fbclid`, the raw user agent and person property blobs are removed; referrer is reduced to a domain). Events from any host other than `azmfit.co`/`www.azmfit.co` carry `is_internal=true`.
+
+Links into the coach app get `?utm_source=landing&utm_medium=site&utm_campaign=<cta_id>&landing_cta=<cta_id>` at page load (valid incoming `utm_*` values are kept). The public project key and all URLs live in `src/analytics/config.ts` (override the key with `PUBLIC_POSTHOG_KEY`).
+
+Add a CTA: put `data-cta="<id>"` and `data-cta-destination="<dest>"` on the element and add the id to `CTA_IDS` in `src/analytics/events.ts`. A test fails if templates and catalogue drift apart.
+
+Local checks (there is no PR CI yet, TD-003): `npm ci && npm run typecheck && npm test && npm run build`.
+
 ## Brand tokens
 
 `src/styles/global.css` mirrors `lib/theme/themes.ts` from the AzmFit app — same hex values, same light/dark behavior. Edit them in lockstep when the app's palette changes.
