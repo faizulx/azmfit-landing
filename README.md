@@ -33,15 +33,29 @@ Verify locally: `npm run build && npx astro preview` and open `http://localhost:
 
 ## Analytics (PostHog, cookieless)
 
-`src/components/Analytics.astro` (included from `BaseLayout` and `LegalLayout`) starts `src/analytics/client.ts`, which bundles `posthog-js` at an **exact pinned version** (no remote loader). Events follow `deliverables/q1-growth/event-taxonomy.md`: E1 `$pageview` (once per page load) and E3 `cta_clicked` (any element with `data-cta` + `data-cta-destination`).
+Design record: ADR-0001 "Analytics instrumentation" (AzmFit workspace, `docs/adr/0001-analytics-instrumentation.md`). Event spec: the Q1 event taxonomy; its machine-readable twin is vendored as `src/analytics/taxonomy.contract.json`.
 
-Privacy posture, all set in `client.ts`: `persistence: 'memory'` (no cookie, no localStorage), `person_profiles: 'identified_only'` (landing never identifies), no autocapture, no session replay, no surveys/heatmaps/dead clicks, `respect_dnt`, no remote script loading. Every outgoing event passes the allow-list in `src/analytics/sanitize.ts` (query strings, `gclid`/`fbclid`, the raw user agent and person property blobs are removed; referrer is reduced to a domain). Events from any host other than `azmfit.co`/`www.azmfit.co` carry `is_internal=true`.
+Everything is in `src/analytics/`; code outside it imports `src/analytics` (the barrel `index.ts`) only. `src/components/Analytics.astro` (included from `BaseLayout` and `LegalLayout`) calls `initLandingAnalytics()`.
 
-Links into the coach app get `?utm_source=landing&utm_medium=site&utm_campaign=<cta_id>&landing_cta=<cta_id>` at page load (valid incoming `utm_*` values are kept). The public project key and all URLs live in `src/analytics/config.ts` (override the key with `PUBLIC_POSTHOG_KEY`).
+| File | What it owns |
+|---|---|
+| `catalogue.ts` | The one typed event catalogue: E1 `$pageview` (once per page load) and E3 `cta_clicked` (any element with `data-cta` + `data-cta-destination`). Types, name constants and the runtime allow-list are derived from it. |
+| `client.ts` | The only file that imports `posthog-js` (bundled at an **exact pinned version**, no remote loader). |
+| `sanitize.ts` | The privacy guard run on every outgoing event. |
+| `config.ts` | Configuration read from the build environment. Nothing is inlined. |
+| `report.ts` | Analytics failures go to Sentry (tag `area=analytics`), never to the page. |
 
-Add a CTA: put `data-cta="<id>"` and `data-cta-destination="<dest>"` on the element and add the id to `CTA_IDS` in `src/analytics/events.ts`. A test fails if templates and catalogue drift apart.
+Privacy posture, all set in `client.ts`: `persistence: 'memory'` (no cookie, no localStorage), `person_profiles: 'identified_only'` (landing never identifies), no autocapture, no session replay, no surveys/heatmaps/dead clicks, `respect_dnt`, no remote script loading. The guard keeps a property only when the catalogue declares it for that event; query strings, click ids (`gclid`, `fbclid`, ...), the document title, the raw user agent and person property blobs are removed, and a referrer is reduced to a domain.
 
-Local checks (there is no PR CI yet, TD-003): `npm ci && npm run typecheck && npm test && npm run build`.
+Configuration (see `.env.example`): `PUBLIC_POSTHOG_KEY` and `PUBLIC_POSTHOG_HOST` at build time. GitHub Actions reads them from **repository variables** (`.github/workflows/deploy.yml`). Without both, the site builds and runs with analytics off. Events from any host other than the one in `site:` (`astro.config.mjs`, with and without `www.`) carry `is_internal=true`.
+
+Links into the coach app get `?utm_source=landing&utm_medium=site&utm_campaign=<cta_id>&landing_cta=<cta_id>` at page load (valid incoming `utm_*` values are kept). Outbound product URLs live in `src/config/site.ts`.
+
+Add a CTA: put `data-cta="<id>"` and `data-cta-destination="<dest>"` on the element, add the id to the taxonomy contract first, then to `CTA_IDS` in `src/analytics/catalogue.ts`. Tests fail if templates, catalogue and contract drift apart.
+
+Checks (also run by `.github/workflows/ci.yml` on every pull request): `npm ci && npm run typecheck && npm test && npm run build`.
+
+Rollback: revert the merge commit on `main`, or delete the repository variable `PUBLIC_POSTHOG_KEY` and re-run the deploy workflow (analytics off, no code change).
 
 ## Brand tokens
 

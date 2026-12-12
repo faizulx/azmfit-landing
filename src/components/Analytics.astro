@@ -1,11 +1,12 @@
 ---
-// Landing analytics (PostHog, cookieless). See src/analytics/client.ts for the
+// Landing analytics (PostHog, cookieless). See src/analytics/index.ts for the module,
+// src/analytics/client.ts for the
 // privacy posture and deliverables/q1-growth/event-taxonomy.md for the events.
 // posthog-js is BUNDLED at an exact pinned version (same supply-chain reasoning
 // as Sentry.astro): no remote loader that can switch features on from the UI.
 ---
 
 <script>
-  import { initLandingAnalytics } from "../analytics/client";
+  import { initLandingAnalytics } from "../analytics";
   initLandingAnalytics();
 </script>

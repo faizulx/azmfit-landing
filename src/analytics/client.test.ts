@@ -16,8 +16,11 @@ import {
   onCtaClick,
   standardProps,
 } from "./client";
-import { CTA_DESTINATIONS, CTA_IDS, EVENTS } from "./events";
-import { sanitizeProperties } from "./sanitize";
+import { CTA_DESTINATIONS, CTA_IDS, EVENTS } from "./catalogue";
+import { productionHostsOf, readAnalyticsConfig } from "./config";
+import { resetReportedAnalyticsErrors } from "./report";
+
+const sentryCapture = vi.fn();
 
 function page(html: string, lang = "en", url = "https://azmfit.co/en/") {
   window.history.replaceState({}, "", new URL(url).pathname + new URL(url).search);
@@ -29,13 +32,53 @@ let dispose: () => void = () => undefined;
 const start = () => {
   dispose = initLandingAnalytics(window);
 };
-afterEach(() => dispose());
+afterEach(() => {
+  dispose();
+  dispose = () => undefined;
+  vi.unstubAllEnvs();
+});
 
 beforeEach(() => {
   init.mockReset();
   capture.mockReset();
   register.mockReset();
+  sentryCapture.mockReset();
+  resetReportedAnalyticsErrors();
+  window.Sentry = { captureException: sentryCapture };
   page("");
+});
+
+describe("configuration (nothing inlined: key and host come from the build environment)", () => {
+  it("reads key, host and the production hosts (from Astro's `site`)", () => {
+    expect(readAnalyticsConfig()).toEqual({
+      posthogKey: "phc_test_key",
+      posthogHost: "https://ph.example",
+      productionHosts: ["azmfit.co", "www.azmfit.co"],
+    });
+    expect(productionHostsOf("https://www.example.org/")).toEqual(["example.org", "www.example.org"]);
+    expect(productionHostsOf(undefined)).toEqual([]);
+    expect(productionHostsOf("not a url")).toEqual([]);
+  });
+
+  it("without a key analytics never starts: no init, no capture, no report; links are still tagged", () => {
+    vi.stubEnv("PUBLIC_POSTHOG_KEY", "");
+    page('<a id="a" data-cta="hero_start" data-cta-destination="coach_app" href="https://app.azmfit.co">x</a>');
+    start();
+    capturePageview(window);
+    document.getElementById("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(init).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    expect(sentryCapture).not.toHaveBeenCalled();
+    expect((document.getElementById("a") as HTMLAnchorElement).href).toContain("landing_cta=hero_start");
+  });
+
+  it("a key without a host does not start and says so in Sentry", () => {
+    vi.stubEnv("PUBLIC_POSTHOG_HOST", "");
+    start();
+    expect(init).not.toHaveBeenCalled();
+    expect(sentryCapture).toHaveBeenCalledTimes(1);
+    expect(sentryCapture.mock.calls[0][1]).toEqual({ tags: { area: "analytics", analytics_op: "config" } });
+  });
 });
 
 describe("initLandingAnalytics: privacy configuration", () => {
@@ -43,8 +86,9 @@ describe("initLandingAnalytics: privacy configuration", () => {
     start();
     expect(init).toHaveBeenCalledTimes(1);
     const [key, cfg] = init.mock.calls[0];
-    expect(typeof key).toBe("string");
+    expect(key).toBe("phc_test_key");
     expect(cfg).toMatchObject({
+      api_host: "https://ph.example",
       persistence: "memory",
       person_profiles: "identified_only",
       autocapture: false,
@@ -58,28 +102,71 @@ describe("initLandingAnalytics: privacy configuration", () => {
       capture_dead_clicks: false,
       rageclick: false,
     });
-    expect(cfg.api_host).toBe("https://eu.i.posthog.com");
   });
 
-  it("routes every event through the sanitiser", () => {
+  it("routes every event through the guard", () => {
     start();
     const cfg = init.mock.calls[0][1];
     const out = cfg.before_send({
       event: "$pageview",
-      properties: { route: "/en/", gclid: "ABC", $current_url: "https://azmfit.co/en/?x=1" },
+      properties: { route: "/en/", gclid: "ABC", title: "AzmFit", $current_url: "https://azmfit.co/en/?x=1", $session_entry_gclid: "ABC" },
     });
     expect(out.properties).toEqual({ route: "/en/", $current_url: "https://azmfit.co/en/" });
-  });
-
-  it("never throws into the page when the SDK throws", () => {
-    init.mockImplementation(() => {
-      throw new Error("sdk");
-    });
-    expect(() => initLandingAnalytics(window)).not.toThrow();
+    expect(cfg.before_send(null)).toBeNull();
   });
 });
 
-describe("standard properties", () => {
+describe("failure isolation (standards S6): an SDK failure never reaches the page and goes to Sentry", () => {
+  const boom = () => {
+    throw new Error("sdk down");
+  };
+
+  it("init failure: nothing thrown, reported once, later captures are no-ops", () => {
+    init.mockImplementation(boom);
+    expect(() => start()).not.toThrow();
+    expect(sentryCapture).toHaveBeenCalledTimes(1);
+    expect(sentryCapture.mock.calls[0][1]).toEqual({ tags: { area: "analytics", analytics_op: "init" } });
+    capturePageview(window);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("capture failure: a click still works, reported once per event with no properties", () => {
+    page('<a id="a" data-cta="hero_start" data-cta-destination="coach_app" href="https://app.azmfit.co">x</a>');
+    start();
+    capture.mockImplementation(boom);
+    const click = () => document.getElementById("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(click).not.toThrow();
+    expect(click).not.toThrow();
+    expect(sentryCapture.mock.calls.map((c) => c[1])).toEqual([
+      { tags: { area: "analytics", analytics_op: "capture", analytics_detail: "cta_clicked" } },
+    ]);
+    expect(JSON.stringify(sentryCapture.mock.calls)).not.toContain("hero_start");
+  });
+
+  it("a guard that throws drops the event (fail closed) and reports it", () => {
+    start();
+    const cfg = init.mock.calls[0][1];
+    const hostile = { event: "$pageview" } as { event: string; properties?: unknown };
+    Object.defineProperty(hostile, "properties", {
+      get() {
+        throw new Error("exploding getter");
+      },
+    });
+    expect(cfg.before_send(hostile)).toBeNull();
+    expect(sentryCapture.mock.calls[0][1]).toEqual({ tags: { area: "analytics", analytics_op: "before_send" } });
+  });
+
+  it("a blocked or failing Sentry does not break the page either", () => {
+    init.mockImplementation(boom);
+    window.Sentry = undefined;
+    expect(() => start()).not.toThrow();
+    resetReportedAnalyticsErrors();
+    window.Sentry = { captureException: boom };
+    expect(() => start()).not.toThrow();
+  });
+});
+
+describe("standard properties (derived once per page load)", () => {
   it("production host => is_internal false; any other host => true", () => {
     expect(standardProps("azmfit.co", "en")).toEqual({
       platform: "landing",
@@ -93,12 +180,18 @@ describe("standard properties", () => {
     }
   });
 
+  it("with no `site` configured every host is internal (never inflate real numbers)", () => {
+    vi.stubEnv("SITE", "");
+    expect(standardProps("azmfit.co", "en").is_internal).toBe(true);
+  });
+
   it("Arabic pages report ar", () => {
     expect(standardProps("azmfit.co", "ar").app_language).toBe("ar");
   });
 
-  it("registers the standard properties at init (jsdom host is not production)", () => {
+  it("registers the standard properties once at init", () => {
     start();
+    expect(register).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledWith({
       platform: "landing",
       app_version: "test",
@@ -111,19 +204,20 @@ describe("standard properties", () => {
 describe("E1 $pageview", () => {
   it("sends template route, lang, referrer domain and valid campaign tags only", () => {
     page("", "en", "https://azmfit.co/en/?utm_source=newsletter&utm_campaign=Bad%20One&gclid=ABC&email=a%40b.co");
-    capturePageview(window);
+    start();
     expect(capture).toHaveBeenCalledTimes(1);
-    expect(capture).toHaveBeenCalledWith(EVENTS.pageview, {
+    expect(capture).toHaveBeenCalledWith(EVENTS.$pageview, {
       route: "/en/",
       lang: "en",
       referrer_domain: "direct",
       utm_source: "newsletter",
     });
+    expect(sentryCapture).not.toHaveBeenCalled();
   });
 
   it("fires exactly once per init", () => {
     start();
-    expect(capture.mock.calls.filter((c) => c[0] === EVENTS.pageview)).toHaveLength(1);
+    expect(capture.mock.calls.filter((c) => c[0] === EVENTS.$pageview)).toHaveLength(1);
   });
 });
 
@@ -137,12 +231,14 @@ describe("E3 cta_clicked", () => {
 
   function click(id: string) {
     const ev = new MouseEvent("click", { bubbles: true });
-    document.getElementById(id)!.dispatchEvent(ev);
+    Object.defineProperty(ev, "target", { value: document.getElementById(id) });
     onCtaClick(ev, window);
   }
 
   it("captures cta_id, destination and lang for a click on a child of the link", () => {
     page(html, "ar", "https://azmfit.co/ar/");
+    start();
+    capture.mockClear();
     click("inner");
     expect(capture).toHaveBeenCalledWith(EVENTS.cta_clicked, {
       cta_id: "header_start",
@@ -153,6 +249,8 @@ describe("E3 cta_clicked", () => {
 
   it("ignores elements without data-cta and unknown ids or destinations", () => {
     page(html);
+    start();
+    capture.mockClear();
     click("c");
     click("d");
     click("e");
@@ -161,15 +259,21 @@ describe("E3 cta_clicked", () => {
 
   it("an anchor-only CTA reports pricing_anchor", () => {
     page(html);
+    start();
+    capture.mockClear();
     click("b");
     expect(capture).toHaveBeenCalledWith(EVENTS.cta_clicked, expect.objectContaining({ destination: "pricing_anchor" }));
   });
 
-  it("the click listener installed by init fires once per click", () => {
+  it("the click listener installed by init fires once per click, and stops after dispose", () => {
     page(html);
     start();
     capture.mockClear();
-    document.getElementById("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const fire = () => document.getElementById("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    fire();
+    expect(capture).toHaveBeenCalledTimes(1);
+    dispose();
+    fire();
     expect(capture).toHaveBeenCalledTimes(1);
   });
 });
@@ -210,19 +314,7 @@ describe("catalogue <-> templates stay in sync", () => {
     for (const id of ids) expect(CTA_IDS as readonly string[]).toContain(id);
     const dests = [...source.matchAll(/data-cta-destination="([a-z_]+)"/g)].map((m) => m[1]);
     for (const d of dests) expect(CTA_DESTINATIONS as readonly string[]).toContain(d);
-    expect(ids.length).toBe(CTA_IDS.length - 3 + 0);
-  });
-
-  it("sanitiser output of a realistic posthog payload contains nothing outside the allow-list", () => {
-    const out = sanitizeProperties({
-      $lib: "web",
-      $current_url: "https://azmfit.co/en/?utm_source=a",
-      $referrer: "https://www.google.com/search?q=x",
-      route: "/en/",
-      gclid: "x",
-      utm_source: "a",
-    });
-    const nonDollar = Object.keys(out).filter((k) => !k.startsWith("$"));
-    expect(nonDollar.sort()).toEqual(["route", "utm_source"]);
+    const pricingTiers = CTA_IDS.filter((id) => id.startsWith("pricing_tier_")).length;
+    expect(ids.length).toBe(CTA_IDS.length - pricingTiers);
   });
 });
