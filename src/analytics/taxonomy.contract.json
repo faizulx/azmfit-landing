@@ -1,0 +1,252 @@
+{
+  "contract_version": 1,
+  "title": "AzmFit analytics event contract (machine-readable twin of the Q1 event taxonomy)",
+  "spec": "deliverables/q1-growth/event-taxonomy.md",
+  "decisions": ["D-20261211-3", "D-20261211-4", "ADR-0001"],
+  "how_to_change": "Edit this file in /workspace/docs/engineering/analytics/, copy it byte-for-byte into the three repos (coach lib/analytics/, azm lib/analytics/, landing src/analytics/), update each repo's catalogue until its contract test passes, then run check_contract_sync.py. Never edit a vendored copy on its own.",
+  "value_specs": {
+    "[...]": "enum: the value must be one of the listed strings",
+    "boolean": "true or false",
+    "integer": "whole number, 0 to 100000",
+    "date": "calendar day, YYYY-MM-DD",
+    "campaign_tag": "lowercase slug matching ^[a-z0-9_-]{1,40}$",
+    "route": "route template starting with '/', no query string, no record id",
+    "domain": "host name only, or 'direct'"
+  },
+  "standard_properties": {
+    "platform": ["web", "ios", "android", "landing"],
+    "app_version": "string",
+    "is_internal": "boolean",
+    "app_language": ["en", "ar"]
+  },
+  "person_properties": {
+    "web": { "set": ["app_version", "email", "is_internal", "role"], "set_once": [], "legacy_pii": ["email"] },
+    "mobile": {
+      "set": ["app_language", "coach_id", "email", "has_coach", "is_internal", "language", "locale", "tier"],
+      "set_once": ["role"],
+      "legacy_pii": ["email"]
+    },
+    "landing": { "set": [], "set_once": [], "legacy_pii": [] }
+  },
+  "events": {
+    "$pageview": {
+      "id": "E1",
+      "landing": {
+        "required": { "route": "route", "lang": ["en", "ar"], "referrer_domain": "domain" },
+        "optional": { "utm_source": "campaign_tag", "utm_medium": "campaign_tag", "utm_campaign": "campaign_tag" }
+      },
+      "web": {
+        "required": { "route": "route", "lang": ["en", "ar"], "referrer_domain": "domain" },
+        "optional": { "utm_source": "campaign_tag", "utm_medium": "campaign_tag", "utm_campaign": "campaign_tag" }
+      }
+    },
+    "$screen": {
+      "id": "E2",
+      "mobile": { "required": { "$screen_name": "route" }, "optional": {} }
+    },
+    "cta_clicked": {
+      "id": "E3",
+      "landing": {
+        "required": {
+          "cta_id": [
+            "header_start",
+            "header_pricing",
+            "hero_start",
+            "hero_pricing",
+            "coaches_open_studio",
+            "pricing_tier_1",
+            "pricing_tier_2",
+            "pricing_tier_3",
+            "footer_coach_app",
+            "clients_app_store",
+            "lang_toggle"
+          ],
+          "destination": ["coach_app", "app_store", "pricing_anchor", "lang"],
+          "lang": ["en", "ar"]
+        },
+        "optional": {}
+      }
+    },
+    "signup_started": {
+      "id": "E4",
+      "web": {
+        "required": {},
+        "optional": {
+          "utm_source": "campaign_tag",
+          "utm_medium": "campaign_tag",
+          "utm_campaign": "campaign_tag",
+          "landing_cta": "campaign_tag"
+        }
+      },
+      "mobile": { "required": {}, "optional": {} }
+    },
+    "coach_signed_up": {
+      "id": "E5",
+      "web": {
+        "required": { "confirmation": ["auto", "email"] },
+        "optional": {
+          "utm_source": "campaign_tag",
+          "utm_medium": "campaign_tag",
+          "utm_campaign": "campaign_tag",
+          "landing_cta": "campaign_tag"
+        },
+        "stamped": ["coach_id"]
+      }
+    },
+    "signed_up": {
+      "id": "E6",
+      "mobile": { "required": { "method": ["email", "apple", "google"] }, "optional": {} }
+    },
+    "invite_code_redeemed": {
+      "id": "E7",
+      "mobile": { "required": { "days_since_signup": "integer" }, "optional": {} }
+    },
+    "onboarding_started": {
+      "id": "E8",
+      "mobile": { "required": { "flow_version": "integer" }, "optional": {} }
+    },
+    "onboarding_step_viewed": {
+      "id": "E9",
+      "mobile": {
+        "required": {
+          "step": ["you", "body", "goal", "training", "plan"],
+          "step_index": "integer",
+          "flow_version": "integer"
+        },
+        "optional": {}
+      }
+    },
+    "onboarding_completed": {
+      "id": "E10",
+      "mobile": { "required": { "flow_version": "integer" }, "optional": {} }
+    },
+    "workout_started": {
+      "id": "E11",
+      "mobile": {
+        "required": { "source": ["coach_program", "own_program", "ai_program", "template", "quick"] },
+        "optional": {}
+      }
+    },
+    "workout_completed": {
+      "id": "E12",
+      "mobile": {
+        "required": {
+          "source": ["coach_program", "own_program", "ai_program", "template", "quick"],
+          "duration_bucket": ["lt15", "15_30", "30_60", "gt60"]
+        },
+        "optional": {}
+      }
+    },
+    "coach_invite_created": {
+      "id": "E13",
+      "web": { "required": {}, "optional": {}, "stamped": ["coach_id"] }
+    },
+    "coach_client_linked": {
+      "id": "E14",
+      "web": {
+        "required": { "relationship_started_on": "date", "backfilled": "boolean" },
+        "optional": {},
+        "stamped": ["coach_id"]
+      }
+    },
+    "program_assigned": {
+      "id": "E15",
+      "web": {
+        "required": { "method": ["publish", "master_bulk", "activate"], "client_count": "integer" },
+        "optional": {},
+        "stamped": ["coach_id"]
+      }
+    },
+    "program_edited": {
+      "id": "E16",
+      "web": {
+        "required": { "surface": ["builder", "next_session", "master"] },
+        "optional": {},
+        "stamped": ["coach_id"]
+      }
+    },
+    "session_reviewed": {
+      "id": "E17",
+      "web": {
+        "required": { "action": ["approved", "adjusted", "dismissed"], "item_type": ["session", "checkin"] },
+        "optional": {},
+        "stamped": ["coach_id"]
+      }
+    },
+    "message_sent": {
+      "id": "E18",
+      "web": { "required": { "kind": ["text", "voice"] }, "optional": {}, "stamped": ["coach_id"] },
+      "mobile": { "required": { "kind": ["text", "voice"] }, "optional": {} }
+    },
+    "coach_active_day": {
+      "id": "E19",
+      "web": { "required": { "day": "date" }, "optional": {}, "stamped": ["coach_id"] }
+    },
+    "meal_logged": {
+      "id": "E20",
+      "mobile": {
+        "required": { "method": ["search", "barcode", "custom", "ai_quick_log", "copy"] },
+        "optional": {}
+      }
+    },
+    "health_sync_completed": {
+      "id": "E21",
+      "mobile": {
+        "required": {
+          "source": ["healthkit", "health_connect"],
+          "status": ["ok", "partial", "failed", "denied"],
+          "metric_types": "integer"
+        },
+        "optional": {}
+      }
+    },
+    "checkin_submitted": {
+      "id": "E22",
+      "mobile": { "required": { "type": ["daily", "weekly", "intake"] }, "optional": {} }
+    }
+  },
+  "legacy_mobile_events": [
+    "ai_program_generated",
+    "app_update_sheet_shown",
+    "app_update_sheet_snoozed",
+    "app_update_sheet_update_tapped",
+    "catalog_poll_summary",
+    "eat_mode_chosen",
+    "paywall_unavailable",
+    "program_completed",
+    "tour_completed",
+    "tour_skipped",
+    "tour_started",
+    "tour_step_viewed",
+    "transport_write_fault",
+    "tutorial_completed",
+    "tutorial_skipped",
+    "tutorial_started",
+    "weight_logged"
+  ],
+  "not_implemented": [
+    { "id": "E15", "item": "program_assigned.is_first_for_client", "reason": "optional in the taxonomy; the mutation does not know the draft state" },
+    { "id": "E23", "item": "digest_viewed", "reason": "P3; the digest feature is dormant" },
+    { "id": "E24", "item": "coach_rated", "reason": "P3; open question 1 of the taxonomy" }
+  ],
+  "known_differences_from_the_document": [
+    "E6 signed_up.method: the document lists email and apple; the app also has Google sign-in, so the contract lists google as well.",
+    "E22 checkin_submitted.type: daily is in the enum; the app emits weekly and intake only (there is no daily check-in flow).",
+    "E11/E12 source: ai_program and template are in the enum; the app cannot tell them apart from own_program yet and does not emit them.",
+    "E20 meal_logged.method: ai_quick_log is in the enum; no current flow emits it."
+  ],
+  "internal_email_rule_vectors": {
+    "comment": "Shared test vectors for the is_internal e-mail rule parser (coach web and mobile implement it separately). Rule list: comma-separated; an entry starting with @ is an exact domain, any other entry is a substring of the whole address. Matching is case-insensitive. An empty rule list matches nothing.",
+    "rules": "@team.example, @QA.example ,sandbox,,",
+    "cases": [
+      { "email": "a@team.example", "expected": true },
+      { "email": "A@QA.EXAMPLE", "expected": true },
+      { "email": "x.sandbox.y@mail.example", "expected": true },
+      { "email": "someone@mail.example", "expected": false },
+      { "email": "a@notteam.example", "expected": false },
+      { "email": "a@sub.team.example", "expected": false },
+      { "email": "", "expected": false }
+    ],
+    "empty_rules_case": { "rules": "", "email": "a@team.example", "expected": false }
+  }
+}

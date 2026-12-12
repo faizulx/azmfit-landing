@@ -4,6 +4,13 @@
 # artifact upload, and Pages deploy in one step. Pages must be
 # enabled in the repo settings with "Source: GitHub Actions"
 # (Settings → Pages → Build and deployment).
+#
+# Analytics configuration (README "Analytics") comes from REPOSITORY VARIABLES
+# (Settings → Secrets and variables → Actions → Variables), never from code:
+#   PUBLIC_POSTHOG_KEY   PostHog public ingest key
+#   PUBLIC_POSTHOG_HOST  PostHog ingest host
+# Both are public by design (they ship in the page). When either is missing the
+# site builds and deploys with analytics switched off.
 
 name: Deploy to GitHub Pages
 
@@ -24,6 +31,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
+      PUBLIC_POSTHOG_HOST: ${{ vars.PUBLIC_POSTHOG_HOST }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
