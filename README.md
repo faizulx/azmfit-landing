@@ -33,29 +33,51 @@ Verify locally: `npm run build && npx astro preview` and open `http://localhost:
 
 ## Analytics (PostHog, cookieless)
 
-Design record: ADR-0001 "Analytics instrumentation" (AzmFit workspace, `docs/adr/0001-analytics-instrumentation.md`). Event spec: the Q1 event taxonomy; its machine-readable twin is vendored as `src/analytics/taxonomy.contract.json`.
+Design record: ADR-0001 "Analytics instrumentation", rev 5 (AzmFit workspace, `docs/adr/0001-analytics-instrumentation.md`). Event spec: the Q1 event taxonomy. Its machine-readable twin, the analytics contract (version 2), is vendored byte for byte as `src/analytics/taxonomy.contract.json`; never edit that copy on its own.
 
 Everything is in `src/analytics/`; code outside it imports `src/analytics` (the barrel `index.ts`) only. `src/components/Analytics.astro` (included from `BaseLayout` and `LegalLayout`) calls `initLandingAnalytics()`.
 
 | File | What it owns |
 |---|---|
-| `catalogue.ts` | The one typed event catalogue: E1 `$pageview` (once per page load) and E3 `cta_clicked` (any element with `data-cta` + `data-cta-destination`). Types, name constants and the runtime allow-list are derived from it. |
-| `client.ts` | The only file that imports `posthog-js` (bundled at an **exact pinned version**, no remote loader). |
-| `sanitize.ts` | The privacy guard run on every outgoing event. |
+| `catalogue.ts` | The one typed event catalogue: E1 `$pageview` (once per page load) and E3 `cta_clicked` (any element with `data-cta` + `data-cta-destination`), plus the allow-list of what else may leave on an event. Types, name constants and the runtime allow-list are derived from it. |
+| `client.ts` | The capture seam: the only file that imports `posthog-js` (bundled at an **exact pinned version**, no remote loader). It calls two SDK methods, `init` and `capture`. |
+| `sdkConfig.ts` | The SDK options: every off switch of the contract, set explicitly. |
+| `sanitize.ts` | The event guard (`before_send`), and the helpers of the page (campaign rule, coach-app link). |
+| `routes.ts` | The route table. A test keeps it equal to `src/pages/**`. |
+| `validators.ts` | One validator per kind of value. |
 | `config.ts` | Configuration read from the build environment. Nothing is inlined. |
-| `report.ts` | Analytics failures go to Sentry (tag `area=analytics`), never to the page. |
+| `report.ts` | Analytics failures go to Sentry as closed-list codes, never to the page. |
+| `testing/` | Test helpers only (real-SDK harness, request checker). Not part of the site. |
 
-Privacy posture, all set in `client.ts`: `persistence: 'memory'` (no cookie, no localStorage), `person_profiles: 'identified_only'` (landing never identifies), no autocapture, no session replay, no surveys/heatmaps/dead clicks, `respect_dnt`, no remote script loading. The guard keeps a property only when the catalogue declares it for that event; query strings, click ids (`gclid`, `fbclid`, ...), the document title, the raw user agent and person property blobs are removed, and a referrer is reduced to a domain.
+**What the event guard does.** The SDK calls it before it sends an event. It builds a new event from the allow-list and copies nothing it does not know:
 
-Configuration (see `.env.example`): `PUBLIC_POSTHOG_KEY` and `PUBLIC_POSTHOG_HOST` at build time. GitHub Actions reads them from **repository variables** (`.github/workflows/deploy.yml`). Without both, the site builds and runs with analytics off. Events from any host other than the one in `site:` (`astro.config.mjs`, with and without `www.`) carry `is_internal=true`.
+- Events: only `$pageview` and `cta_clicked` leave. Any other event, including every event the SDK emits by itself, is dropped and reported.
+- Top level: `event`, `properties`, `timestamp`, `uuid`. A person bag (`$set`, `$set_once`) is never copied, on any event.
+- Properties our code declares: the ones the catalogue lists for that event, each only when its value passes its spec (a closed list or a strict pattern). An event with a failing required property is not sent.
+- Campaign tags (`utm_source`, `utm_medium`, `utm_campaign`, page view only): read from the page's query string by this module and used exactly as received when they match `^[a-z0-9_-]{1,40}$`, otherwise left out. Never trimmed, never lower-cased. The copies the SDK derives from the URL are not used.
+- The four standard properties (`platform`, `app_version`, `is_internal`, `app_language`): written by the guard on every event from values held in memory. Nothing is registered with the SDK.
+- `$` keys: exactly the fifteen keys of the contract block `sdk_properties.landing.all_events`, each only when its value passes its validator. `$current_url` and `$pathname` are rebuilt from the route table (a path that is not a page of the site becomes `/other`); `$referrer` is reduced to an origin. Every other `$` key is dropped, whatever it holds.
+- `token`, `distinct_id`, `uuid` and `timestamp` are validated; an event on which one fails is not sent.
 
-Links into the coach app get `?utm_source=landing&utm_medium=site&utm_campaign=<cta_id>&landing_cta=<cta_id>` at page load (valid incoming `utm_*` values are kept). Outbound product URLs live in `src/config/site.ts`.
+What this does not cover: the guard sees events, not requests. After the guard the SDK adds a numeric `offset` to an event and `_`, `ver`, `compression` and (on a retry) `retry_count` to the request URL; the contract block `request_envelope` lists those, and the tests check every recorded request against it. The tests run in jsdom, not in a browser: headers a browser adds by itself are not seen.
 
-Add a CTA: put `data-cta="<id>"` and `data-cta-destination="<dest>"` on the element, add the id to the taxonomy contract first, then to `CTA_IDS` in `src/analytics/catalogue.ts`. Tests fail if templates, catalogue and contract drift apart.
+**SDK configuration** (`sdkConfig.ts`, compared with the contract by a test): `persistence: 'memory'` (the SDK writes no cookie and no browser storage), `person_profiles: 'identified_only'` (the landing site never identifies anyone), `respect_dnt`, no SDK page view or page-leave event, and every other SDK feature off: feature flags and remote config, external script loading, session recording, surveys, product tours, conversations, performance capture, heatmaps, dead clicks, rage clicks, autocapture, web experiments, site apps. With these options the SDK has one endpoint left, `POST <PUBLIC_POSTHOG_HOST>/e/`; the real-SDK tests record every request of a page and fail on any other host, path or method. No page sets a preloaded SDK config (`_POSTHOG_REMOTE_CONFIG`) and none loads the hosted snippet.
 
-Checks (also run by `.github/workflows/ci.yml` on every pull request): `npm ci && npm run typecheck && npm test && npm run build`.
+**Error reporting** (`report.ts`): `reportAnalyticsError(op, code, detail?)`. All three arguments are members of closed lists; there is no parameter for an exception, a message or a string. Sentry receives the constant message `analytics_failure` with the tags `area`, `analytics_op`, `analytics_code` and (optional) `analytics_detail`, and nothing of a caught error. Reports are de-duplicated per page load and capped at 20.
 
-Rollback: revert the merge commit on `main`, or delete the repository variable `PUBLIC_POSTHOG_KEY` and re-run the deploy workflow (analytics off, no code change).
+**Visitors the SDK does not capture.** posthog-js refuses every capture of a browser with Do-Not-Track (`respect_dnt`) and of a browser it takes for a bot (a crawler's user agent, or `navigator.webdriver`). Such a visitor sends no event. Each of its page loads reports `capture_not_accepted` to Sentry once, as ADR-0001 D5 requires. On a public site that is one Sentry event per page load of every crawler that runs scripts; whether to keep that report is an open decision (TD-056 in the workspace register). A local check of the built site in an automated browser sends these reports to the real Sentry project unless requests to Sentry are blocked.
+
+**Configuration** (see `.env.example`): `PUBLIC_POSTHOG_KEY` and `PUBLIC_POSTHOG_HOST` at build time. GitHub Actions reads them from **repository variables** (`.github/workflows/deploy.yml`). Without the key the site builds and runs with analytics off; a key without a host does not start either, and says so in Sentry.
+
+**Real and internal traffic.** Only the host of `site:` in `astro.config.mjs` (`azmfit.co`) counts as real. Events from every other host carry `is_internal=true`: `www.azmfit.co`, a preview host, `localhost`, and every host when `site` is not set.
+
+**Link into the coach app.** Links with `data-cta-destination="coach_app"` get `?utm_source=landing&utm_medium=site&utm_campaign=<cta_id>&landing_cta=<cta_id>` at page load. A valid incoming `utm_*` value is kept in place of the default; `landing_cta` always names the button. This works without analytics too. Outbound product URLs live in `src/config/site.ts`.
+
+Add a CTA: put `data-cta="<id>"` and `data-cta-destination="<dest>"` on the element, add the id to the taxonomy contract first (workspace file, then vendor the copy), then to `CTA_IDS` in `src/analytics/catalogue.ts`. Add a page: add its path to `ROUTE_TABLE` in `src/analytics/routes.ts`. Tests fail if templates, pages, catalogue and contract drift apart.
+
+Checks (also run by `.github/workflows/ci.yml` on every pull request): `npm ci && npm run typecheck && npm test && npm run build`. The repo has no lint script yet.
+
+Rollback: revert the merge commit on `main`, or delete the repository variable `PUBLIC_POSTHOG_KEY` and re-run the deploy workflow (analytics off, no code change). Either way, check the result on the served site: the commit the deploy workflow built, and no request to the PostHog host when a page is loaded.
 
 ## Brand tokens
 

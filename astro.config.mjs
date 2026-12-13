@@ -28,8 +28,9 @@ export default defineConfig({
   },
   vite: {
     define: {
-      // Short commit SHA stamped on every analytics event as `app_version`
-      // (GitHub Actions sets GITHUB_SHA; local builds report "dev").
+      // Short commit SHA written on every analytics event as `app_version`
+      // (GitHub Actions sets GITHUB_SHA; a build without it reports "dev").
+      // It names the commit the build was made from, not a deployment.
       __APP_VERSION__: JSON.stringify(
         process.env.GITHUB_SHA ? process.env.GITHUB_SHA.slice(0, 7) : "dev",
       ),

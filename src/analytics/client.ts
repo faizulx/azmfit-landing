@@ -1,17 +1,19 @@
-// Browser entry for landing analytics (taxonomy E1 `$pageview`, E3 `cta_clicked`).
-// The ONLY file of the landing site that talks to the PostHog SDK (ADR-0001).
+// The capture seam: the ONLY file of the landing site that talks to the PostHog
+// SDK (ADR-0001 D1, D3, D5, D6). Taxonomy E1 `$pageview`, E3 `cta_clicked`.
 //
-// Privacy-by-default posture (D-20261211-3, standards S9), all set HERE and
-// nowhere else:
-//   - cookieless: persistence 'memory' writes nothing to cookies/localStorage;
-//   - no session replay, no autocapture, no heatmaps/dead clicks, no surveys;
-//   - person profiles only after identify (landing never identifies);
-//   - Do-Not-Track respected; no remote script loading;
-//   - every outgoing event passes `sanitizeProperties` (the catalogue guard).
-// Configuration comes from the environment (./config): without a key and a host
-// analytics does not start at all. Failure isolation (standards S6): every SDK
-// call runs inside `safely`, so an analytics error never reaches the page and is
-// reported to Sentry (./report).
+// - No-op without configuration (./config): without a key and a host analytics
+//   does not start at all.
+// - One endpoint: every SDK feature the taxonomy does not use is switched off by
+//   ./sdkConfig, and this file calls only the SDK methods listed there.
+// - Every event the SDK is about to send goes through the event guard
+//   (./sanitize), which builds the outgoing event from the catalogue's allow-list.
+// - Nothing is registered with the SDK. The four standard properties are held in
+//   memory for the page load and written on each event by the guard, so no event
+//   inherits one from anywhere else.
+// - A capture function returns what the SDK returned: `accepted` means accepted
+//   by the SDK for dispatch. It does not mean queued, sent or acknowledged.
+// - Failure isolation (standards S6): every SDK call runs through `callSdk`, so
+//   an analytics error never reaches the page and is reported with a code.
 
 import posthog from "posthog-js";
 import { readAnalyticsConfig, type AnalyticsConfig } from "./config";
@@ -21,25 +23,30 @@ import {
   CTA_IDS,
   EVENTS,
   PLATFORM,
+  type CaptureOutcome,
   type CtaDestination,
   type CtaId,
   type EventProps,
   type LandingEvent,
   type StandardProps,
 } from "./catalogue";
-import { reportAnalyticsError, safely } from "./report";
+import { callSdk, eventDetail, reportAnalyticsError, runSafely } from "./report";
+import { routeOf } from "./routes";
 import {
-  catalogueViolations,
+  appVersion,
+  buildOutgoingEvent,
   coachAppHref,
   isProductionHost,
   langOf,
   readCampaign,
   referrerDomain,
-  routeTemplate,
-  sanitizeProperties,
+  undeclaredProps,
+  type GuardContext,
+  type OutgoingEvent,
 } from "./sanitize";
+import { SDK_LANDING_OPTIONS, SDK_OFF_SWITCHES } from "./sdkConfig";
 
-declare const __APP_VERSION__: string;
+declare const __APP_VERSION__: string | undefined;
 
 /** True once PostHog is initialised. Until then every capture is a no-op. */
 let started = false;
@@ -53,24 +60,11 @@ function isDestination(value: string | undefined): value is CtaDestination {
 }
 
 /**
- * Capture a catalogued event. The types already restrict the payload; anything
- * the catalogue still does not allow at runtime is removed and reported by name.
+ * The four standard properties (taxonomy §1), derived once per page load.
+ * `astro build` replaces `__APP_VERSION__` with the short commit SHA of the
+ * build (astro.config.mjs). Where nothing replaced it, there is no stamp and
+ * `app_version` is `dev`.
  */
-function capture<E extends LandingEvent>(event: E, props: EventProps[E]): void {
-  if (!started) return;
-  const payload: Record<string, unknown> = { ...props };
-  for (const key of catalogueViolations(event, payload)) {
-    delete payload[key];
-    reportAnalyticsError(
-      "schema_violation",
-      new Error(`Analytics property removed: "${key}" is not allowed on "${event}"`),
-      `${event}.${key}`,
-    );
-  }
-  safely("capture", () => posthog.capture(event, payload), event);
-}
-
-/** Standard super properties (taxonomy §1), derived once per page load. */
 export function standardProps(
   hostname: string,
   htmlLang: string,
@@ -78,10 +72,56 @@ export function standardProps(
 ): StandardProps {
   return {
     platform: PLATFORM,
-    app_version: __APP_VERSION__,
-    is_internal: !isProductionHost(hostname, config.productionHosts),
+    app_version: appVersion(typeof __APP_VERSION__ === "undefined" ? undefined : __APP_VERSION__),
+    is_internal: !isProductionHost(hostname, config.productionHost),
     app_language: langOf(htmlLang),
   };
+}
+
+/**
+ * What the event guard needs from this page load. The four standard properties
+ * and the campaign tags are derived once, here, and held in memory: they are
+ * never registered with the SDK and never stored.
+ */
+function guardContextOf(win: Window, projectKey: string, config: AnalyticsConfig): GuardContext {
+  const standard = standardProps(win.location.hostname, win.document.documentElement.lang, config);
+  const campaign = readCampaign(win.location.search);
+  return {
+    projectKey,
+    standard: () => standard,
+    location: () => ({ origin: win.location.origin, pathname: win.location.pathname }),
+    campaign: () => campaign,
+    report: (code, detail) => reportAnalyticsError("before_send", code, detail),
+  };
+}
+
+/** The properties our code may pass for `event`: undeclared keys are left out and reported. */
+function declaredProps(event: string, props: object): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...props };
+  for (const key of undeclaredProps(event, out)) {
+    delete out[key];
+    reportAnalyticsError("schema_violation", "unknown_property", eventDetail(event));
+  }
+  return out;
+}
+
+/**
+ * Capture a catalogued event. The outcome is decided from the SDK's return
+ * value alone (ADR D5). Never throws. A property the catalogue does not declare
+ * for the event is left out before the SDK is called, and that is reported: the
+ * types forbid it at a call site, and the guard would drop it anyway, but a
+ * mistake of our own code must not be dropped silently.
+ */
+export function captureEvent<E extends LandingEvent>(event: E, props: EventProps[E]): CaptureOutcome {
+  if (!started) return "disabled";
+  const payload = declaredProps(event, props);
+  const result = callSdk("capture", () => posthog.capture(event, payload));
+  if (!result.ok) return "failed";
+  if (result.value) return "accepted";
+  // The SDK returned nothing. The seam does not decide why: the guard reports
+  // its own drops, and `sdk_rate_limited` when it sees the SDK's warning event.
+  reportAnalyticsError("capture", "capture_not_accepted");
+  return "not_accepted";
 }
 
 /** Add campaign tags to every link into the coach app, so middle-click works too. */
@@ -95,29 +135,28 @@ export function decorateCoachAppLinks(doc: Document, search: string): void {
     });
 }
 
-/** One delegated listener for every `data-cta` element (E3). */
-export function onCtaClick(event: MouseEvent, win: Window): void {
+/** One delegated listener for every `data-cta` element (E3). Returns the capture outcome, or null when the click is not a CTA. */
+export function onCtaClick(event: MouseEvent, win: Window): CaptureOutcome | null {
   const target = event.target;
-  if (!(target instanceof Element)) return;
+  if (!(target instanceof Element)) return null;
   const el = target.closest<HTMLElement>("[data-cta]");
-  if (!el) return;
+  if (!el) return null;
   const cta_id = el.dataset.cta;
   const destination = el.dataset.ctaDestination;
-  if (!isCtaId(cta_id) || !isDestination(destination)) return;
-  capture(EVENTS.cta_clicked, {
+  if (!isCtaId(cta_id) || !isDestination(destination)) return null;
+  return captureEvent(EVENTS.cta_clicked, {
     cta_id,
     destination,
     lang: langOf(win.document.documentElement.lang),
   });
 }
 
-/** E1: once per page load. */
-export function capturePageview(win: Window): void {
-  capture(EVENTS.$pageview, {
-    route: routeTemplate(win.location.pathname),
+/** E1: once per page load. The guard adds the campaign tags of the page. Returns the capture outcome. */
+export function capturePageview(win: Window): CaptureOutcome {
+  return captureEvent(EVENTS.$pageview, {
+    route: routeOf(win.location.pathname),
     lang: langOf(win.document.documentElement.lang),
     referrer_domain: referrerDomain(win.document.referrer, win.location.hostname),
-    ...readCampaign(win.location.search),
   });
 }
 
@@ -128,7 +167,7 @@ export function capturePageview(win: Window): void {
  */
 export function initLandingAnalytics(win: Window = window): () => void {
   const listeners = new AbortController();
-  safely("init", () => decorateCoachAppLinks(win.document, win.location.search), "links");
+  runSafely("init", () => decorateCoachAppLinks(win.document, win.location.search));
 
   const config = readAnalyticsConfig();
   const key = config.posthogKey;
@@ -136,45 +175,25 @@ export function initLandingAnalytics(win: Window = window): () => void {
   if (!key) return () => listeners.abort();
   if (!host) {
     // A key without a host is a build mistake: say so instead of guessing a host.
-    reportAnalyticsError("config", new Error("PUBLIC_POSTHOG_HOST is not set; analytics stays off"));
+    reportAnalyticsError("config", "config_host_missing");
     return () => listeners.abort();
   }
 
-  safely("init", () => {
-    posthog.init(key, {
-      api_host: host,
-      persistence: "memory",
-      person_profiles: "identified_only",
-      autocapture: false,
-      capture_pageview: false,
-      capture_pageleave: false,
-      disable_session_recording: true,
-      disable_surveys: true,
-      respect_dnt: true,
-      advanced_disable_flags: true,
-      disable_external_dependency_loading: true,
-      capture_dead_clicks: false,
-      rageclick: false,
-      before_send: (cr) => {
-        if (!cr) return cr;
-        try {
-          return { ...cr, properties: sanitizeProperties(cr.event, cr.properties ?? {}) };
-        } catch (error) {
-          // Fail closed: an event that cannot be sanitised is not sent.
-          reportAnalyticsError("before_send", error);
-          return null;
-        }
-      },
-    });
-    posthog.register({
-      ...standardProps(win.location.hostname, win.document.documentElement.lang, config),
-    });
+  const context = runSafely("standard_props", () => guardContextOf(win, key, config));
+  if (!context.ok) return () => listeners.abort();
+  const guard = context.value;
+  // before_send: the event guard (./sanitize). It builds a new event or returns null; it never throws.
+  const beforeSend = (event: unknown): OutgoingEvent | null => buildOutgoingEvent(event, guard);
+  const result = callSdk("init", () => {
+    posthog.init(key, { api_host: host, ...SDK_OFF_SWITCHES, ...SDK_LANDING_OPTIONS, before_send: beforeSend });
+  });
+  if (result.ok) {
     started = true;
     win.document.addEventListener("click", (e) => onCtaClick(e, win), {
       signal: listeners.signal,
     });
     capturePageview(win);
-  });
+  }
   return () => {
     listeners.abort();
     started = false;
