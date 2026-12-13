@@ -10,6 +10,7 @@
 
 import "../styles/global.css";
 import Sentry from "../components/Sentry.astro";
+import Analytics from "../components/Analytics.astro";
 
 interface Props {
   title: string;
@@ -31,6 +32,7 @@ const siteUrl = Astro.site?.toString() ?? "https://azmfit.github.io";
   <head>
     <meta charset="UTF-8" />
     <Sentry />
+    <Analytics />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- Dark-only site — tell the UA up front so the first paint, native
          form controls, and scrollbars render dark with no light flash. -->

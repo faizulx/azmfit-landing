@@ -1,4 +1,5 @@
 ---
+import { COACH_APP_URL } from "../config/site";
 // Hero — top fold, coach-first. AzmFit Coach is a SaaS for online
 // coaches; the headline sells that, the primary CTA opens the live
 // web app, and the secondary jumps to pricing. The client-side app is
@@ -10,7 +11,6 @@ interface Props {
 
 const { lang } = Astro.props;
 
-const COACH_APP_URL = "https://app.azmfit.co";
 
 const copy = {
   en: {
@@ -47,12 +47,14 @@ const copy = {
       <a
         class="cta-primary"
         href={COACH_APP_URL}
+        data-cta="hero_start"
+        data-cta-destination="coach_app"
         target="_blank"
         rel="noopener noreferrer"
       >
         <span>{copy.cta}</span>
       </a>
-      <a class="cta-secondary" href="#pricing">{copy.secondaryCta}</a>
+      <a class="cta-secondary" href="#pricing" data-cta="hero_pricing" data-cta-destination="pricing_anchor">{copy.secondaryCta}</a>
     </div>
   </div>
 </section>

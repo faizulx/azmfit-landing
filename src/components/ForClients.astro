@@ -1,4 +1,5 @@
 ---
+import { APP_STORE_URL } from "../config/site";
 // ForClients — the companion app your clients use. Reframed from the
 // old end-user "Features" section. Two cards used to lean on AI (the
 // natural-language meal parser and the weekly digest); they're rewritten
@@ -16,8 +17,6 @@ interface Props {
 
 const { lang } = Astro.props;
 
-const APP_STORE_URL =
-  "https://apps.apple.com/sa/app/azmfit-coach-tracker/id6762570665";
 
 const copy = {
   en: {
@@ -91,6 +90,8 @@ const copy = {
     <a
       class="store-badge"
       href={APP_STORE_URL}
+      data-cta="clients_app_store"
+      data-cta-destination="app_store"
       target="_blank"
       rel="noopener"
       aria-label={copy.store}

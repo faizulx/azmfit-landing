@@ -8,9 +8,17 @@
     "start": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "astro": "astro"
+    "astro": "astro",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
-    "astro": "^4.16.0"
+    "astro": "^4.16.0",
+    "posthog-js": "1.396.4"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "jsdom": "31.2.0",
+    "vitest": "5.1.2"
   }
 }

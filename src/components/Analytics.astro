@@ -1,0 +1,13 @@
+---
+// Landing analytics (PostHog, cookieless). See src/analytics/index.ts for the
+// module, src/analytics/sdkConfig.ts for the SDK options and the README section
+// "Analytics" for what leaves the browser.
+// posthog-js is BUNDLED at an exact pinned version (same supply-chain reasoning
+// as Sentry.astro): no remote loader, no hosted snippet and no preloaded SDK
+// config, so nothing outside this repo can switch an SDK feature on.
+---
+
+<script>
+  import { initLandingAnalytics } from "../analytics";
+  initLandingAnalytics();
+</script>
